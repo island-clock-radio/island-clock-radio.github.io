@@ -26,7 +26,6 @@ const voices = new Set()
 const loads = new Map()
 const transitionTime = 1.4
 const transitionGap = 0.9
-const loopGap = 0.45
 function updateVolume() {
   el('level').textContent = volume.value + '%'
   if (master) master.gain.setTargetAtTime(Number(volume.value)/100,context.currentTime,0.025)
@@ -67,35 +66,51 @@ function trackGain(buffer) {
   const rms = Math.sqrt(active.reduce((sum,p)=>sum+p,0)/active.length)
   return Math.min(12,0.15/rms)
 }
-// Bake gentle edges and a short rest into the loop so background tabs keep accurate timing.
-function prepareLoop(buffer) {
+// Seconds measured against the pinned ACNHAPI MP3 recordings.
+// Period reference: github.com/animal-crossing-music-extension/ac-music-extension (LoopTimes.js).
+const loopPoints = {
+  '00_Sunny': [10.289917, 80.057333], '00_Rainy': [2.909917, 72.677333], '00_Snowy': [2.909917, 72.677333],
+  '01_Sunny': [4.549917, 88.549917], '01_Rainy': [9.059917, 93.059917], '01_Snowy': [4.139917, 88.139917],
+  '02_Sunny': [7.009917, 109.362917], '02_Rainy': [5.779917, 108.132833], '02_Snowy': [11.109917, 113.462917],
+  '03_Sunny': [7.419917, 57.946250], '03_Rainy': [2.089917, 52.616250], '03_Snowy': [2.089917, 52.616250],
+  '04_Sunny': [13.979917, 68.837083], '04_Rainy': [22.999917, 77.849417], '04_Snowy': [17.259917, 72.117083],
+  '05_Sunny': [12.749917, 108.749917], '05_Rainy': [12.749917, 108.749917], '05_Snowy': [12.749917, 108.749917],
+  '06_Sunny': [15.619917, 77.241583], '06_Rainy': [15.209917, 76.831500], '06_Snowy': [15.209917, 76.831583],
+  '07_Sunny': [7.419917, 82.419917], '07_Rainy': [11.929917, 86.929917], '07_Snowy': [9.879917, 84.879917],
+  '08_Sunny': [7.419917, 78.134167], '08_Rainy': [12.339917, 83.054167], '08_Snowy': [5.779917, 76.494167],
+  '09_Sunny': [9.059917, 67.844000], '09_Rainy': [9.469917, 68.254000], '09_Snowy': [8.239917, 67.024000],
+  '10_Sunny': [11.929917, 81.263250], '10_Rainy': [1.269917, 70.603250], '10_Snowy': [3.729917, 73.063250],
+  '11_Sunny': [11.519917, 90.904583], '11_Rainy': [12.749917, 92.139583], '11_Snowy': [12.339917, 91.724583],
+  '12_Sunny': [8.649917, 73.867417], '12_Rainy': [5.779917, 70.997333], '12_Snowy': [5.779917, 70.997333],
+  '13_Sunny': [12.749917, 68.134500], '13_Rainy': [3.729917, 59.082917], '13_Snowy': [3.729917, 59.082917],
+  '14_Sunny': [8.239917, 91.960833], '14_Rainy': [7.009917, 90.730833], '14_Snowy': [7.009917, 90.730833],
+  '15_Sunny': [4.959917, 61.802000], '15_Rainy': [3.729917, 60.549417], '15_Snowy': [2.089917, 58.932000],
+  '16_Sunny': [27.099917, 77.626250], '16_Rainy': [31.609917, 82.136083], '16_Snowy': [31.609917, 82.136250],
+  '17_Sunny': [10.289917, 108.920083], '17_Rainy': [7.009917, 105.640083], '17_Snowy': [7.009917, 105.640083],
+  '18_Sunny': [19.719917, 73.850333], '18_Rainy': [13.979917, 68.110333], '18_Snowy': [13.979917, 68.110333],
+  '19_Sunny': [12.749917, 116.533667], '19_Rainy': [13.569917, 117.353667], '19_Snowy': [13.159917, 116.943667],
+  '20_Sunny': [8.239917, 62.239917], '20_Rainy': [2.089917, 56.089917], '20_Snowy': [2.089917, 56.089917],
+  '21_Sunny': [5.369917, 61.666250], '21_Rainy': [14.389917, 70.688917], '21_Snowy': [3.319917, 59.609417],
+  '22_Sunny': [5.369917, 72.040917], '22_Rainy': [4.549917, 71.216583], '22_Snowy': [9.879917, 76.546583],
+  '23_Sunny': [9.059917, 81.059917], '23_Rainy': [4.549917, 76.549917], '23_Snowy': [4.549917, 76.549917],
+}
+
+function prepareLoop(buffer,id) {
   const rate = buffer.sampleRate
-  const channels = Array.from({length:buffer.numberOfChannels},(_,c)=>buffer.getChannelData(c))
-  const block = Math.max(1,Math.floor(rate*0.02))
-  let first = 0, end = buffer.length
-  function quiet(start, limit) {
-    for (const samples of channels) {
-      for (let i=start;i<limit;i+=4) if (Math.abs(samples[i])>0.006) return false
-    }
-    return true
-  }
-  while (first+block<end && quiet(first,first+block)) first+=block
-  while (end-block>first && quiet(end-block,end)) end-=block
-  if (end-first<rate/4) { first=0; end=buffer.length }
-  const frames=end-first
-  const fade=Math.min(Math.round(rate*0.8),Math.floor(frames/4))
-  const loop=context.createBuffer(channels.length,frames+Math.round(rate*loopGap),rate)
-  for (let c=0;c<channels.length;c++) {
-    const output=loop.getChannelData(c)
-    output.set(channels[c].subarray(first,end))
-    for (let i=0;i<fade;i++) {
-      const t=i/Math.max(1,fade-1)
-      const gain=0.5-0.5*Math.cos(Math.PI*t)
-      output[i]*=gain
-      output[frames-1-i]*=gain
+  const [start,end] = loopPoints[id].map(time=>Math.round(time*rate))
+  if (end >= buffer.length || start >= end) throw Error('Unexpected recording length')
+  // Match the last few milliseconds to the samples immediately before loopStart.
+  // This also smooths tiny phase differences introduced by MP3 decoders.
+  const blend = Math.min(start,Math.round(rate*0.02))
+  for (let c=0;c<buffer.numberOfChannels;c++) {
+    const data=buffer.getChannelData(c)
+    for (let i=0;i<blend;i++) {
+      const mix=0.5-0.5*Math.cos(Math.PI*i/(blend-1))
+      const tail=end-blend+i
+      data[tail]+=(data[start-blend+i]-data[tail])*mix
     }
   }
-  return {buffer:loop,first:0,loopStart:0,loopEnd:loop.duration}
+  return {buffer,first:0,loopStart:start/rate,loopEnd:end/rate}
 }
 function loadTrack(id) {
   if (loads.has(id)) return loads.get(id).promise
@@ -109,7 +124,7 @@ function loadTrack(id) {
         if (!response.ok) throw Error('audio')
         const buffer=await context.decodeAudioData(await response.arrayBuffer())
         const gain=trackGain(buffer)
-        return {...prepareLoop(buffer),gain}
+        return {...prepareLoop(buffer,id),gain}
       } catch(err) {
         if (loads.get(id)!==entry || root===roots[roots.length-1]) throw err
       } finally { clearTimeout(timer) }
